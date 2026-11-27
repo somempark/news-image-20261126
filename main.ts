@@ -32,78 +32,66 @@ function put(x: number, y: number, c: RGB): void {
 }
 
 function rect(x: number, y: number, w: number, h: number, c: RGB): void {
-  const x0 = Math.max(0, x);
-  const y0 = Math.max(0, y);
-  const x1 = Math.min(W, x + w);
-  const y1 = Math.min(H, y + h);
-  for (let yy = y0; yy < y1; yy++) {
-    for (let xx = x0; xx < x1; xx++) {
-      const i = (yy * W + xx) * 4;
-      buf[i] = c[0];
-      buf[i + 1] = c[1];
-      buf[i + 2] = c[2];
-      buf[i + 3] = 255;
-    }
+  // Fill by stamping single pixels; put() clips to the canvas.
+  for (let yy = y; yy < y + h; yy++) {
+    for (let xx = x; xx < x + w; xx++) put(xx, yy, c);
   }
 }
 
 function frame(x: number, y: number, w: number, h: number, c: RGB, t = 1): void {
-  rect(x, y, w, t, c);
-  rect(x, y + h - t, w, t, c);
-  rect(x, y, t, h, c);
-  rect(x + w - t, y, t, h, c);
+  // Four line strokes, one per side, inset by k for thickness.
+  for (let k = 0; k < t; k++) {
+    seg(x + k, y + k, x + w - 1 - k, y + k, c);
+    seg(x + k, y + h - 1 - k, x + w - 1 - k, y + h - 1 - k, c);
+    seg(x + k, y + k, x + k, y + h - 1 - k, c);
+    seg(x + w - 1 - k, y + k, x + w - 1 - k, y + h - 1 - k, c);
+  }
 }
 
-// Bresenham line of thickness t.
+// A line drawn by stepping along it (DDA), stamping a square brush of side t.
 function seg(x0: number, y0: number, x1: number, y1: number, c: RGB, t = 1): void {
-  const dx = Math.abs(x1 - x0);
-  const dy = -Math.abs(y1 - y0);
-  const sx = x0 < x1 ? 1 : -1;
-  const sy = y0 < y1 ? 1 : -1;
-  let err = dx + dy;
-  let x = x0;
-  let y = y0;
-  for (;;) {
-    rect(x - Math.floor(t / 2), y - Math.floor(t / 2), t, t, c);
-    if (x === x1 && y === y1) break;
-    const e2 = 2 * err;
-    if (e2 >= dy) {
-      err += dy;
-      x += sx;
-    }
-    if (e2 <= dx) {
-      err += dx;
-      y += sy;
+  const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+  const dx = (x1 - x0) / steps;
+  const dy = (y1 - y0) / steps;
+  const r = Math.floor(t / 2);
+  for (let i = 0; i <= steps; i++) {
+    const cx = Math.round(x0 + dx * i);
+    const cy = Math.round(y0 + dy * i);
+    for (let oy = -r; oy <= r; oy++) {
+      for (let ox = -r; ox <= r; ox++) put(cx + ox, cy + oy, c);
     }
   }
 }
 
+// Paint a filled disc by testing every pixel in its bounding square.
 function disc(cx: number, cy: number, r: number, c: RGB): void {
-  for (let y = -r; y <= r; y++) {
-    const half = Math.floor(Math.sqrt(r * r - y * y));
-    for (let x = -half; x <= half; x++) put(cx + x, cy + y, c);
+  for (let yy = cy - r; yy <= cy + r; yy++) {
+    for (let xx = cx - r; xx <= cx + r; xx++) {
+      const dx = xx - cx;
+      const dy = yy - cy;
+      if (dx * dx + dy * dy <= r * r) put(xx, yy, c);
+    }
   }
 }
 
+// Paint a filled triangle by sweeping rows and filling the span between
+// the two edges that cross each row.
 function tri(
   x0: number, y0: number, x1: number, y1: number, x2: number, y2: number,
   c: RGB,
 ): void {
-  const s = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number) =>
-    (ax - cx) * (by - cy) - (bx - cx) * (ay - cy);
-  const loX = Math.max(0, Math.min(x0, x1, x2));
-  const hiX = Math.min(W - 1, Math.max(x0, x1, x2));
-  const loY = Math.max(0, Math.min(y0, y1, y2));
-  const hiY = Math.min(H - 1, Math.max(y0, y1, y2));
-  for (let y = loY; y <= hiY; y++) {
-    for (let x = loX; x <= hiX; x++) {
-      const d0 = s(x, y, x0, y0, x1, y1);
-      const d1 = s(x, y, x1, y1, x2, y2);
-      const d2 = s(x, y, x2, y2, x0, y0);
-      const hasNeg = d0 < 0 || d1 < 0 || d2 < 0;
-      const hasPos = d0 > 0 || d1 > 0 || d2 > 0;
-      if (!(hasNeg && hasPos)) put(x, y, c);
-    }
+  const v = [[x0, y0], [x1, y1], [x2, y2]].sort((a, b) => a[1] - b[1]);
+  const [ax, ay] = v[0];
+  const [bx, by] = v[1];
+  const [cx, cy] = v[2];
+  const at = (xA: number, yA: number, xB: number, yB: number, yy: number): number =>
+    yB === yA ? xA : xA + ((yy - yA) * (xB - xA)) / (yB - yA);
+  for (let yy = ay; yy <= cy; yy++) {
+    const xa = at(ax, ay, cx, cy, yy);
+    const xb = yy <= by ? at(ax, ay, bx, by, yy) : at(bx, by, cx, cy, yy);
+    const lo = Math.ceil(Math.min(xa, xb));
+    const hi = Math.floor(Math.max(xa, xb));
+    for (let xx = lo; xx <= hi; xx++) put(xx, yy, c);
   }
 }
 
@@ -173,19 +161,22 @@ function measure(text: string, scale: number): number {
   return text.length * 6 * scale - scale;
 }
 
+// Draw one 5x7 glyph with its top-left cell at (gx, y).
+function drawGlyph(gx: number, y: number, ch: string, scale: number, c: RGB): void {
+  const rows = GLYPHS[ch] ?? GLYPHS["?"];
+  for (let row = 0; row < 7; row++) {
+    for (let col = 0; col < 5; col++) {
+      if ((rows[row] >> (4 - col)) & 1) {
+        rect(gx + col * scale, y + row * scale, scale, scale, c);
+      }
+    }
+  }
+}
+
 function print(x: number, y: number, text: string, scale: number, c: RGB): void {
   const upper = text.toUpperCase();
   for (let i = 0; i < upper.length; i++) {
-    const rows = GLYPHS[upper[i]] ?? GLYPHS["?"];
-    const gx = x + i * 6 * scale;
-    for (let row = 0; row < 7; row++) {
-      const bits = rows[row];
-      for (let col = 0; col < 5; col++) {
-        if ((bits >> (4 - col)) & 1) {
-          rect(gx + col * scale, y + row * scale, scale, scale, c);
-        }
-      }
-    }
+    drawGlyph(x + i * 6 * scale, y, upper[i], scale, c);
   }
 }
 
@@ -195,44 +186,36 @@ function printCentred(cx: number, y: number, text: string, scale: number, c: RGB
 
 // Greedy word wrap to a maximum character count per line.
 function splitLines(text: string, maxChars: number): string[] {
-  const words = text.split(" ");
-  const lines: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    if (cur.length === 0) {
-      cur = w;
-    } else if (cur.length + 1 + w.length <= maxChars) {
-      cur += " " + w;
+  const out: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    const next = line === "" ? word : line + " " + word;
+    if (next.length > maxChars && line !== "") {
+      out.push(line);
+      line = word;
     } else {
-      lines.push(cur);
-      cur = w;
+      line = next;
     }
   }
-  if (cur.length > 0) lines.push(cur);
-  return lines;
+  if (line !== "") out.push(line);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
-// PNG writer (truecolour, no filter): CRC32 table, chunk assembly, zlib.
+// PNG writer (truecolour, no filter): bitwise CRC32, chunk assembly, zlib.
 // Standard library only.
 // ---------------------------------------------------------------------------
-const CRC: number[] = (() => {
-  const tab: number[] = [];
-  for (let n = 0; n < 256; n++) {
-    let v = n;
-    for (let k = 0; k < 8; k++) v = v & 1 ? 0xedb88320 ^ (v >>> 1) : v >>> 1;
-    tab[n] = v >>> 0;
-  }
-  return tab;
-})();
-
 function crcOf(data: Buffer): number {
+  // CRC-32, bit by bit: no lookup table, just the polynomial.
   let v = 0xffffffff;
-  for (let i = 0; i < data.length; i++) v = CRC[(v ^ data[i]) & 0xff] ^ (v >>> 8);
+  for (const byte of data) {
+    v ^= byte;
+    for (let k = 0; k < 8; k++) v = v & 1 ? 0xedb88320 ^ (v >>> 1) : v >>> 1;
+  }
   return (v ^ 0xffffffff) >>> 0;
 }
 
-function u32be(n: number): Buffer {
+function be32(n: number): Buffer {
   const b = Buffer.alloc(4);
   b.writeUInt32BE(n >>> 0, 0);
   return b;
@@ -240,27 +223,31 @@ function u32be(n: number): Buffer {
 
 function pngChunk(kind: string, data: Buffer): Buffer {
   const tag = Buffer.from(kind, "ascii");
-  return Buffer.concat([u32be(data.length), tag, data, u32be(crcOf(Buffer.concat([tag, data])))]);
+  const parts = [be32(data.length), tag, data];
+  const crc = be32(crcOf(Buffer.concat([tag, data])));
+  parts.push(crc);
+  return Buffer.concat(parts);
 }
 
 function pngBytes(): Buffer {
-  const head = Buffer.alloc(13);
-  head.writeUInt32BE(W, 0);
-  head.writeUInt32BE(H, 4);
-  head[8] = 8; // 8-bit samples
-  head[9] = 6; // RGBA
-  head[10] = 0;
-  head[11] = 0;
-  head[12] = 0;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0);
+  ihdr.writeUInt32BE(H, 4);
+  ihdr[8] = 8; // 8-bit samples
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
   const raw = Buffer.alloc(H * (1 + W * 4));
   for (let y = 0; y < H; y++) {
     raw[y * (1 + W * 4)] = 0; // filter: none
-    Buffer.from(buf.buffer, y * W * 4, W * 4).copy(raw, y * (1 + W * 4) + 1);
+    raw.set(buf.subarray(y * W * 4, (y + 1) * W * 4), y * (1 + W * 4) + 1);
   }
   const idat = deflateSync(raw, { level: 9 });
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk("IHDR", head),
+    sig,
+    pngChunk("IHDR", ihdr),
     pngChunk("IDAT", idat),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);
